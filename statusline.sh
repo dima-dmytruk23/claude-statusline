@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude-statusline: a status line for Claude Code.
 #
-#   user@host:~/dir (branch) [wt name] │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
+#   user@host:~/dir (branch) [wt name] │ you@example.com │ Opus 5.5 │ effort xhigh │ ctx 123k/1M (12%) │ ...
 #
 # Claude Code runs this command and sends the session data as JSON on stdin
 # (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
@@ -23,6 +23,8 @@ CATALOG='dir      on  user@host:~/projects/app
 branch   on  (main)
 worktree off [wt wt-x]
 email    on  you@example.com
+model    off Opus 5.5
+effort   off effort xhigh
 ctx      on  ctx 123k/1M (12%)
 5h       on  5h 40% ↻23:20
 wk       on  wk 21%
@@ -81,7 +83,11 @@ fields=$(printf '%s' "$input" | jq -r '
   | (if $fh != null and $fh.used_percentage != null then "5h " + ($fh.used_percentage | pct) else null end) as $five
   | ((.rate_limits.seven_day) // null) as $wk
   | (if $wk != null and $wk.used_percentage != null then "wk " + ($wk.used_percentage | pct) else null end) as $week
+  | (.model.display_name // .model.id // "") as $model
+  | (.effort.level // null | if type == "string" and . != "" then "effort " + . else "" end) as $effort
   | $cwd,
+    $model,
+    $effort,
     ($ctx // ""),
     ($five // ""),
     (($fh.resets_at // null) | if type == "number" then (floor | tostring) else "" end),
@@ -90,6 +96,8 @@ fields=$(printf '%s' "$input" | jq -r '
 
 {
   IFS= read -r cwd
+  IFS= read -r model
+  IFS= read -r effort
   IFS= read -r ctx
   IFS= read -r five
   IFS= read -r five_reset
@@ -125,6 +133,16 @@ if [ -z "$cwd" ]; then
   cwd=$(pwd)
 fi
 
+# Claude Code on Windows can send a Windows path (C:\Users\...). Git Bash's cygpath turns it into
+# the /c/Users/... form that $HOME uses, so the ~ abbreviation below still matches.
+case $cwd in
+  [A-Za-z]:[\\/]*)
+    if command -v cygpath >/dev/null 2>&1; then
+      cwd=$(cygpath -u "$cwd")
+    fi
+    ;;
+esac
+
 # The first group says where the session works. Its parts stand side by side, like a prompt.
 where=""
 beside() {
@@ -138,13 +156,16 @@ if on dir; then
     "$HOME"/*) dir="~${cwd#"$HOME"}" ;;
     *) dir=$cwd ;;
   esac
+  # The short host name. `hostname -s` would do it, but the hostname of Git Bash has no -s.
+  host=$(hostname 2>/dev/null)
+  host=${host%%.*}
   # The same chroot indicator that Debian's ~/.bashrc computes.
   chroot_part=""
   if [ -r /etc/debian_chroot ]; then
     chroot_part="($(cat /etc/debian_chroot))"
   fi
   beside "$(printf '%s\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m' \
-    "$chroot_part" "$(whoami)" "$(hostname -s)" "$dir")"
+    "$chroot_part" "$(whoami)" "$host" "$dir")"
 fi
 
 if on branch; then
@@ -188,6 +209,8 @@ if on email; then
   [ -n "$email" ] && email=$(printf '\033[36m%s\033[00m' "$email")
 fi
 
+on model || model=""
+on effort || effort=""
 on ctx || ctx=""
 on 5h || five=""
 on wk || week=""
@@ -195,7 +218,7 @@ clock=""
 on clock && clock=$(tzdate +%H:%M)
 
 line=""
-for part in "$where" "$email" "$ctx" "$five" "$week" "$clock"; do
+for part in "$where" "$email" "$model" "$effort" "$ctx" "$five" "$week" "$clock"; do
   [ -z "$part" ] && continue
   line="${line:+$line $SEP }$part"
 done

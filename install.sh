@@ -3,10 +3,11 @@
 # $CLAUDE_CONFIG_DIR when it is set. Run it again from the clone for every other configuration
 # directory you use.
 #
-# It does two things, and both are safe to repeat:
-#   1. links <config dir>/statusline.sh to statusline.sh in this clone, so `git pull` updates it;
-#   2. sets the statusLine key in <config dir>/settings.json and keeps every other key.
-# It copies settings.json to settings.json.bak.<timestamp> before it changes the file.
+# It sets the statusLine key in <config dir>/settings.json and keeps every other key. The command
+# runs statusline.sh straight from this clone, so `git pull` updates the line. The installer copies
+# settings.json to settings.json.bak.<timestamp> before it changes the file, and it is safe to run
+# again. (There is no link into the configuration directory: Git Bash on Windows makes a copy for
+# `ln -s` unless Windows allows symbolic links, and a copy would never see a pull.)
 #
 # On a terminal it asks which segments to show. A run again without options keeps the segments,
 # the time zone and the refresh interval that the previous run set.
@@ -24,7 +25,7 @@ Usage: ./install.sh [--show LIST | --ask] [--tz ZONE] [--refresh SECONDS]
   --tz ZONE          show the clock and the five-hour reset in ZONE, for example Europe/Kyiv;
                      "local" uses the time zone of the machine (the default)
   --refresh SECONDS  also redraw the line every SECONDS, so the clock moves (default: 15)
-  --uninstall        remove the statusLine key and the link that this script made
+  --uninstall        remove the statusLine key that this script set
 
 Without an option, a run again keeps what the previous run of this script set.
 Set CLAUDE_CONFIG_DIR to install into a configuration directory other than ~/.claude.
@@ -62,9 +63,12 @@ for tool in bash git jq; do
 done
 
 repo=$(cd "$(dirname "$0")" && pwd -P)
+script=$repo/statusline.sh
 config_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-link=$config_dir/statusline.sh
 settings=$config_dir/settings.json
+# The first versions ran the line through this link. It is still recognised as ours, and it is
+# removed, so an older install moves to the clone path on its next run.
+old_link=$config_dir/statusline.sh
 stamp=$(date +%Y%m%d%H%M%S)
 
 # quote VALUE: VALUE as one single-quoted shell word.
@@ -93,22 +97,33 @@ if [ -f "$settings" ]; then
   jq empty "$settings" >/dev/null 2>&1 || die "$settings is not valid JSON; fix it first"
 fi
 
+# The statusLine command, when this script set it; nothing otherwise.
+our_command() {
+  [ -f "$settings" ] || return 0
+  jq -r --arg script "$script" --arg old "$old_link" \
+    '(.statusLine.command? // "") | select(contains($script) or contains($old))' "$settings"
+}
+
+# remove_old_link: removes the link of an older version, and only when it points into this clone.
+remove_old_link() {
+  if [ -L "$old_link" ] && [ "$(readlink "$old_link")" = "$script" ]; then
+    rm "$old_link"
+    printf 'Removed the old link %s\n' "$old_link"
+  fi
+}
+
 if [ "$uninstall" -eq 1 ]; then
-  if [ -f "$settings" ] && jq -e --arg link "$link" \
-    '(.statusLine.command? // "") | contains($link)' "$settings" >/dev/null; then
+  if [ -n "$(our_command)" ]; then
     write_settings 'del(.statusLine)'
   elif [ -f "$settings" ]; then
     printf 'Left %s alone: its statusLine is not the one this script set\n' "$settings"
   fi
-  if [ -L "$link" ] && [ "$(readlink "$link")" = "$repo/statusline.sh" ]; then
-    rm "$link"
-    printf 'Removed %s\n' "$link"
-  fi
+  remove_old_link
   exit 0
 fi
 
 # The segments come from the script itself, so the menu cannot miss one.
-catalog=$(bash "$repo/statusline.sh" --list)
+catalog=$(bash "$script" --list)
 names=$(printf '%s\n' "$catalog" | awk '{ print $1 }')
 default_show=$(printf '%s\n' "$catalog" | awk '$2 == "on" { print $1 }' | paste -sd, -)
 
@@ -182,14 +197,10 @@ EOF
 }
 
 # What the previous run of this script set, when the current statusLine is ours.
-previous_command=""
+previous_command=$(our_command)
 previous_refresh=""
-if [ -f "$settings" ]; then
-  previous_command=$(jq -r --arg link "$link" \
-    '(.statusLine.command? // "") | select(contains($link))' "$settings")
-  if [ -n "$previous_command" ]; then
-    previous_refresh=$(jq -r '.statusLine.refreshInterval? // empty' "$settings")
-  fi
+if [ -n "$previous_command" ]; then
+  previous_refresh=$(jq -r '.statusLine.refreshInterval? // empty' "$settings")
 fi
 from_previous() {
   printf '%s' "$previous_command" | sed -n "s/.*$1='\([^']*\)'.*/\1/p"
@@ -215,14 +226,6 @@ fi
 
 mkdir -p "$config_dir"
 
-# A file at the link's place that is not our link is moved aside, never overwritten.
-if [ -e "$link" ] && [ ! -L "$link" ]; then
-  mv "$link" "$link.bak.$stamp"
-  printf 'Moved the existing %s to %s\n' "$link" "$link.bak.$stamp"
-fi
-ln -sfn "$repo/statusline.sh" "$link"
-printf 'Linked %s -> %s\n' "$link" "$repo/statusline.sh"
-
 command="STATUSLINE_SHOW=$(quote "$show") "
 if [ -n "$tz" ]; then
   command="${command}STATUSLINE_TZ=$(quote "$tz") "
@@ -232,7 +235,7 @@ fi
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   command="${command}CLAUDE_CONFIG_DIR=$(quote "$config_dir") "
 fi
-command="${command}bash $(quote "$link")"
+command="${command}bash $(quote "$script")"
 
 if [ ! -f "$settings" ]; then
   printf '{}\n' >"$settings"
@@ -243,6 +246,7 @@ wanted=$(jq -cn --arg command "$command" --argjson refresh "$refresh" \
   '{type: "command", command: $command, refreshInterval: $refresh}')
 if [ "$previous" = "$wanted" ]; then
   printf '%s already has this status line. It shows: %s\n' "$settings" "$show"
+  remove_old_link
   exit 0
 fi
 if [ -n "$previous" ]; then
@@ -250,4 +254,5 @@ if [ -n "$previous" ]; then
 fi
 # shellcheck disable=SC2016 # $line is a jq variable, not a shell one
 write_settings '.statusLine = $line' --argjson line "$wanted"
+remove_old_link
 printf 'Done. The line shows: %s. A new Claude Code session shows it.\n' "$show"

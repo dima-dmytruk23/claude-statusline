@@ -31,7 +31,7 @@ lacks() { case $2 in *"$3"*) bad "$1" "did not expect '$3' in: $2" ;; *) ok "$1"
 same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
 
 # line DIR [JSON-TAIL]: the line for a session in DIR, with ANSI colors removed.
-full='"context_window":{"total_input_tokens":123456,"context_window_size":1000000,"used_percentage":12.3},"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1800000000},"seven_day":{"used_percentage":21}}'
+full='"model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"total_input_tokens":123456,"context_window_size":1000000,"used_percentage":12.3},"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1800000000},"seven_day":{"used_percentage":21}}'
 line() {
   printf '{"workspace":{"current_dir":"%s"}%s}' "$1" "${2:+,$2}" \
     | STATUSLINE_TZ=UTC "$sh" "$here/statusline.sh" | strip
@@ -94,6 +94,19 @@ same "the branch only" "$(STATUSLINE_SHOW=branch line "$wt" "$full")" "(feature/
 same "no worktree mark in the main checkout" "$(STATUSLINE_SHOW=worktree line "$repo" "$full")" ""
 same "the order of the catalog, not of the list" "$(STATUSLINE_SHOW=wk,ctx line "$wt" "$full")" "ctx 123k/1M (12%) │ wk 21%"
 same "an unknown segment shows nothing" "$(STATUSLINE_SHOW=bogus line "$wt" "$full")" ""
+same "the model and the effort" "$(STATUSLINE_SHOW=model,effort line "$wt" "$full")" "Opus 5.5 │ effort xhigh"
+same "the model id without a display name" "$(STATUSLINE_SHOW=model,effort line "$wt" '"model":{"id":"claude-opus-5-5"}')" "claude-opus-5-5"
+same "model and effort are off by default" "$(line "$HOME/plain" "$full" | grep -c 'Opus 5.5')" "0"
+
+# Claude Code on Windows can send C:\... paths. A stand-in for Git Bash's cygpath maps one.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/cygpath" <<EOF
+#!/bin/sh
+[ "\$2" = 'C:\\Users\\me\\projects\\app' ] && echo "$repo"
+EOF
+chmod +x "$tmp/bin/cygpath"
+# shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
+same "a Windows path goes through cygpath" "$(PATH=$tmp/bin:$PATH STATUSLINE_SHOW=dir line 'C:\\Users\\me\\projects\\app' | sed 's/.*://')" "~/projects/app"
 
 catalog=$("$sh" "$here/statusline.sh" --list)
 while read -r name _; do
@@ -119,15 +132,16 @@ out=$(install --tz Europe/Kyiv 2>&1)
 same "the exit status of an install" "$?" "0"
 has "the previous statusLine is named" "$out" '"command":"old"'
 command=$(jq -r .statusLine.command "$settings")
-same "the command" "$command" "STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'"
+same "the command runs the clone" "$command" "STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$here/statusline.sh'"
 same "the refresh interval" "$(jq .statusLine.refreshInterval "$settings")" "15"
 same "other keys are kept" "$(jq -r .model "$settings")" "opus"
-same "the link" "$(readlink "$HOME/.claude/statusline.sh")" "$here/statusline.sh"
+if [ -e "$HOME/.claude/statusline.sh" ]; then bad "no link in the configuration directory" "found one"; else ok "no link in the configuration directory"; fi
 backups=0
 for backup in "$settings".bak.*; do [ -e "$backup" ] && backups=$((backups + 1)); done
 same "one backup of settings.json" "$backups" "1"
 out=$(printf '{}' | sh -c "$command" | strip)
-has "the installed command runs" "$out" "@$(hostname -s)"
+host=$(hostname)
+has "the installed command runs" "$out" "@${host%%.*}:"
 
 has "a second install changes nothing" "$(install --tz Europe/Kyiv 2>&1)" "already has"
 
@@ -176,7 +190,7 @@ same "the refresh interval reaches the linked file" "$(jq .statusLine.refreshInt
 out=$(CLAUDE_CONFIG_DIR=$tmp/third install 2>&1)
 same "an install into a new configuration directory" "$?" "0"
 same "the command names its configuration directory" "$(jq -r .statusLine.command "$tmp/third/settings.json")" \
-  "STATUSLINE_SHOW='$default' CLAUDE_CONFIG_DIR='$tmp/third' bash '$tmp/third/statusline.sh'"
+  "STATUSLINE_SHOW='$default' CLAUDE_CONFIG_DIR='$tmp/third' bash '$here/statusline.sh'"
 
 printf '{not json' >"$tmp/third/settings.json"
 CLAUDE_CONFIG_DIR=$tmp/third install >/dev/null 2>&1
@@ -186,7 +200,17 @@ same "and left alone" "$(cat "$tmp/third/settings.json")" "{not json"
 install --uninstall >/dev/null 2>&1
 same "uninstall removes the statusLine" "$(jq -c '.statusLine // "none"' "$settings")" '"none"'
 same "uninstall keeps other keys" "$(jq -r .model "$settings")" "opus"
-if [ -e "$HOME/.claude/statusline.sh" ]; then bad "uninstall removes the link" "it is still there"; else ok "uninstall removes the link"; fi
+
+# The first versions ran the line through a link in the configuration directory.
+ln -s "$here/statusline.sh" "$HOME/.claude/statusline.sh"
+jq --arg command "STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'" \
+  '.statusLine = {type: "command", command: $command, refreshInterval: 20}' "$settings" >"$tmp/old.json"
+cat "$tmp/old.json" >"$settings"
+install >/dev/null 2>&1
+same "an old install moves to the clone, keeping its time zone and refresh" \
+  "$(jq -c '[.statusLine.command, .statusLine.refreshInterval]' "$settings")" \
+  "[\"STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$here/statusline.sh'\",20]"
+if [ -e "$HOME/.claude/statusline.sh" ]; then bad "the old link is removed" "it is still there"; else ok "the old link is removed"; fi
 
 # shellcheck disable=SC2016 # the version of the bash under test, not of this one
 printf '\n%s\n' "$("$sh" -c 'echo "bash $BASH_VERSION"')"
