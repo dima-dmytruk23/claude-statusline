@@ -166,7 +166,8 @@ echo "# width"
 # lines DIR WIDTH: the line for a session in DIR, wrapped at WIDTH, as "visible-width<TAB>text".
 # The width counts characters, so awk measures in the C locale after dropping UTF-8 continuation
 # bytes, the way the script does.
-all=dir,branch,email,model,effort,ctx,5h,wk,clock
+# No dir here: it holds the host name, and a runner's host name can be wider than the test width.
+all=email,model,effort,ctx,5h,wk,clock
 lines() {
   STATUSLINE_SHOW=$all STATUSLINE_WIDTH=$2 line "$1" "$full" \
     | LC_ALL=C tr -d '\200-\277' | LC_ALL=C awk '{ print length($0) }'
@@ -186,6 +187,10 @@ esac
 exact=$(lines "$HOME/plain" 0)
 same "a line that fits exactly does not wrap" "$(lines "$HOME/plain" $((exact + 5)) | awk 'END { print NR }')" "1"
 same "one column less wraps it" "$(lines "$HOME/plain" $((exact + 4)) | awk 'END { print NR }')" "2"
+long=$HOME/a-directory-whose-name-is-wider-than-the-whole-terminal
+wide=$(STATUSLINE_SHOW=dir,email STATUSLINE_WIDTH=20 line "$long")
+same "a segment wider than the terminal takes its own row" "$(printf '%s\n' "$wide" | awk 'END { print NR }')" "2"
+has "and stays whole" "$(printf '%s\n' "$wide" | sed -n 1p)" "a-directory-whose-name-is-wider-than-the-whole-terminal"
 same "COLUMNS sets the width" "$(STATUSLINE_SHOW=$all COLUMNS=50 line "$HOME/plain" "$full")" "$out"
 same "STATUSLINE_WIDTH wins over COLUMNS" "$(STATUSLINE_SHOW=$all COLUMNS=50 STATUSLINE_WIDTH=0 line "$HOME/plain" "$full" | awk 'END { print NR }')" "1"
 
