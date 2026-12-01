@@ -62,6 +62,12 @@ for tool in bash git jq; do
   command -v "$tool" >/dev/null 2>&1 || die "this status line needs $tool; install it first"
 done
 
+# jq.exe on Windows ends its lines with CRLF. The installer compares and stores what jq prints,
+# so it reads every jq result without carriage returns.
+jq() {
+  command jq "$@" | tr -d '\r'
+}
+
 repo=$(cd "$(dirname "$0")" && pwd -P)
 script=$repo/statusline.sh
 config_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -220,8 +226,12 @@ show=${show:-$default_show}
 case $refresh in
   '' | *[!0-9]* | 0) die "--refresh takes a whole number of seconds above 0, not '$refresh'" ;;
 esac
-if [ -n "$tz" ] && [ ! -e "/usr/share/zoneinfo/$tz" ]; then
-  die "unknown time zone '$tz'; use a name from /usr/share/zoneinfo, for example Europe/Kyiv"
+if [ -n "$tz" ]; then
+  # Git Bash on Windows has no time zone database, and its date ignores a zone it cannot find.
+  [ -d /usr/share/zoneinfo ] \
+    || die "this machine has no /usr/share/zoneinfo, so --tz cannot work here; leave it out, and the line shows the time of the system"
+  [ -e "/usr/share/zoneinfo/$tz" ] \
+    || die "unknown time zone '$tz'; use a name from /usr/share/zoneinfo, for example Europe/Kyiv"
 fi
 
 mkdir -p "$config_dir"

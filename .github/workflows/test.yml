@@ -21,7 +21,13 @@ jobs:
           # BSD date, and /bin/bash 3.2: the bash that macOS gives every user.
           - os: macos-latest
             bash: /bin/bash
+          # Git Bash, the bash that Git for Windows installs: no time zone database, CRLF from jq.
+          - os: windows-latest
+            bash: bash
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck

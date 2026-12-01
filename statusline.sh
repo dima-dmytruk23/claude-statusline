@@ -53,11 +53,18 @@ on() {
 
 input=$(cat)
 
+# jq.exe on Windows ends its lines with CRLF. Every jq read goes through here, so no value keeps
+# a carriage return: one would hide the branch (git -C gets "dir\r") and break the line apart.
+jq_lines() {
+  jq "$@" | tr -d '\r'
+}
+
 SEP='│'
 RESETS='↻'
 
 # The usage fields come straight from the documented input; nothing is derived or guessed.
-fields=$(printf '%s' "$input" | jq -r '
+# shellcheck disable=SC2016 # the $names are jq variables, not shell ones
+fields=$(printf '%s' "$input" | jq_lines -r '
   def humanize:
     if . == null then null
     elif . >= 1000000 then
@@ -205,7 +212,7 @@ if on email; then
   else
     account_file=$HOME/.claude.json
   fi
-  email=$(jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
+  email=$(jq_lines -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
   [ -n "$email" ] && email=$(printf '\033[36m%s\033[00m' "$email")
 fi
 
@@ -217,9 +224,49 @@ on wk || week=""
 clock=""
 on clock && clock=$(tzdate +%H:%M)
 
-line=""
+parts=()
 for part in "$where" "$email" "$model" "$effort" "$ctx" "$five" "$week" "$clock"; do
-  [ -z "$part" ] && continue
-  line="${line:+$line $SEP }$part"
+  [ -n "$part" ] && parts+=("$part")
 done
-printf '%s' "$line"
+[ "${#parts[@]}" -eq 0 ] && exit 0
+
+# The line wraps between segments when it would not fit the terminal: Claude Code cuts off what
+# does not fit. It passes the width in COLUMNS, and STATUSLINE_WIDTH overrides it. Five columns
+# stay free, as ccstatusline keeps them. Without a width the line never wraps.
+width=${STATUSLINE_WIDTH:-${COLUMNS:-0}}
+case $width in
+  '' | *[!0-9]*) width=0 ;;
+esac
+if [ "$width" -le 5 ]; then
+  out=${parts[0]}
+  for part in "${parts[@]:1}"; do
+    out="$out $SEP $part"
+  done
+  printf '%s' "$out"
+  exit 0
+fi
+
+# The visible width of each part: no color codes, and one column per character. In the C locale
+# every byte counts, so the UTF-8 continuation bytes (octal 200-277) are dropped before counting.
+esc=$(printf '\033')
+widths=$(printf '%s\n' "${parts[@]}" | LC_ALL=C sed "s/${esc}\[[0-9;]*m//g" \
+  | LC_ALL=C tr -d '\200-\277' | LC_ALL=C awk '{ print length($0) }')
+budget=$((width - 5))
+out="" used=0 i=0
+while read -r n; do
+  part=${parts[$i]}
+  if [ "$i" -eq 0 ]; then
+    out=$part used=$n
+  elif [ $((used + 3 + n)) -gt "$budget" ]; then
+    out="$out
+$part"
+    used=$n
+  else
+    out="$out $SEP $part"
+    used=$((used + 3 + n))
+  fi
+  i=$((i + 1))
+done <<EOF
+$widths
+EOF
+printf '%s' "$out"

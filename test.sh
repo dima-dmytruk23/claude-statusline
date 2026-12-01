@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 export HOME=$tmp/home
 mkdir -p "$HOME"
-unset CLAUDE_CONFIG_DIR STATUSLINE_TZ
+unset CLAUDE_CONFIG_DIR STATUSLINE_TZ STATUSLINE_SHOW STATUSLINE_WIDTH COLUMNS
 git=(git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main)
 
 esc=$(printf '\033')
@@ -119,7 +119,44 @@ done <<EOF
 $catalog
 EOF
 
+echo "# width"
+
+# lines DIR WIDTH: the line for a session in DIR, wrapped at WIDTH, as "visible-width<TAB>text".
+# The width counts characters, so awk measures in the C locale after dropping UTF-8 continuation
+# bytes, the way the script does.
+all=dir,branch,email,model,effort,ctx,5h,wk,clock
+lines() {
+  STATUSLINE_SHOW=$all STATUSLINE_WIDTH=$2 line "$1" "$full" \
+    | LC_ALL=C tr -d '\200-\277' | LC_ALL=C awk '{ print length($0) }'
+}
+same "no wrapping without a width" "$(lines "$HOME/plain" 0 | wc -l | tr -d ' ')" "1"
+same "no wrapping when the line fits" "$(lines "$HOME/plain" 300 | wc -l | tr -d ' ')" "1"
+widest=0
+for n in $(lines "$HOME/plain" 50); do [ "$n" -gt "$widest" ] && widest=$n; done
+if [ "$widest" -le 45 ]; then ok "every wrapped line leaves five columns free"; else bad "every wrapped line leaves five columns free" "a line is $widest wide at 50"; fi
+count=$(lines "$HOME/plain" 50 | wc -l | tr -d ' ')
+if [ "$count" -gt 1 ]; then ok "a narrow terminal wraps the line"; else bad "a narrow terminal wraps the line" "one line at 50"; fi
+out=$(STATUSLINE_SHOW=$all STATUSLINE_WIDTH=50 line "$HOME/plain" "$full")
+case $(printf '%s\n' "$out" | sed -n 2p) in
+  "│"* | " │"*) bad "a wrapped line does not start with a separator" "line 2 does" ;;
+  *) ok "a wrapped line does not start with a separator" ;;
+esac
+exact=$(lines "$HOME/plain" 0)
+same "a line that fits exactly does not wrap" "$(lines "$HOME/plain" $((exact + 5)) | awk 'END { print NR }')" "1"
+same "one column less wraps it" "$(lines "$HOME/plain" $((exact + 4)) | awk 'END { print NR }')" "2"
+same "COLUMNS sets the width" "$(STATUSLINE_SHOW=$all COLUMNS=50 line "$HOME/plain" "$full")" "$out"
+same "STATUSLINE_WIDTH wins over COLUMNS" "$(STATUSLINE_SHOW=$all COLUMNS=50 STATUSLINE_WIDTH=0 line "$HOME/plain" "$full" | awk 'END { print NR }')" "1"
+
 echo "# install.sh"
+
+# Git Bash on Windows has no time zone database, so there the --tz tests are left out.
+tzpart="STATUSLINE_TZ='Europe/Kyiv' "
+install_tz() { install --tz Europe/Kyiv; }
+if [ ! -d /usr/share/zoneinfo ]; then
+  echo "(no /usr/share/zoneinfo: the tests leave out --tz)"
+  tzpart=""
+  install_tz() { install; }
+fi
 
 # The installer asks on a terminal, so the tests give it no terminal.
 install() { "$sh" "$here/install.sh" "$@" </dev/null; }
@@ -128,11 +165,11 @@ settings=$HOME/.claude/settings.json
 mkdir -p "$HOME/.claude"
 printf '{"model":"opus","statusLine":{"type":"command","command":"old"}}\n' >"$settings"
 
-out=$(install --tz Europe/Kyiv 2>&1)
+out=$(install_tz 2>&1)
 same "the exit status of an install" "$?" "0"
 has "the previous statusLine is named" "$out" '"command":"old"'
 command=$(jq -r .statusLine.command "$settings")
-same "the command runs the clone" "$command" "STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$here/statusline.sh'"
+same "the command runs the clone" "$command" "STATUSLINE_SHOW='$default' ${tzpart}bash '$here/statusline.sh'"
 same "the refresh interval" "$(jq .statusLine.refreshInterval "$settings")" "15"
 same "other keys are kept" "$(jq -r .model "$settings")" "opus"
 if [ -e "$HOME/.claude/statusline.sh" ]; then bad "no link in the configuration directory" "found one"; else ok "no link in the configuration directory"; fi
@@ -143,7 +180,7 @@ out=$(printf '{}' | sh -c "$command" | strip)
 host=$(hostname)
 has "the installed command runs" "$out" "@${host%%.*}:"
 
-has "a second install changes nothing" "$(install --tz Europe/Kyiv 2>&1)" "already has"
+has "a second install changes nothing" "$(install_tz 2>&1)" "already has"
 
 before=$(cat "$settings")
 install --tz Mars/Olympus >/dev/null 2>&1
@@ -161,7 +198,7 @@ same "a refused install leaves settings.json alone" "$(cat "$settings")" "$befor
 install --show worktree,branch >/dev/null 2>&1
 command=$(jq -r .statusLine.command "$settings")
 has "--show takes names, in any order" "$command" "STATUSLINE_SHOW='branch,worktree'"
-has "a run without --tz keeps the time zone" "$command" "STATUSLINE_TZ='Europe/Kyiv'"
+[ -n "$tzpart" ] && has "a run without --tz keeps the time zone" "$command" "$tzpart"
 install --show 4,2 >/dev/null 2>&1
 has "--show takes numbers" "$(jq -r .statusLine.command "$settings")" "STATUSLINE_SHOW='branch,email'"
 
@@ -203,13 +240,13 @@ same "uninstall keeps other keys" "$(jq -r .model "$settings")" "opus"
 
 # The first versions ran the line through a link in the configuration directory.
 ln -s "$here/statusline.sh" "$HOME/.claude/statusline.sh"
-jq --arg command "STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'" \
+jq --arg command "${tzpart}bash '$HOME/.claude/statusline.sh'" \
   '.statusLine = {type: "command", command: $command, refreshInterval: 20}' "$settings" >"$tmp/old.json"
 cat "$tmp/old.json" >"$settings"
 install >/dev/null 2>&1
 same "an old install moves to the clone, keeping its time zone and refresh" \
   "$(jq -c '[.statusLine.command, .statusLine.refreshInterval]' "$settings")" \
-  "[\"STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$here/statusline.sh'\",20]"
+  "[\"STATUSLINE_SHOW='$default' ${tzpart}bash '$here/statusline.sh'\",20]"
 if [ -e "$HOME/.claude/statusline.sh" ]; then bad "the old link is removed" "it is still there"; else ok "the old link is removed"; fi
 
 # shellcheck disable=SC2016 # the version of the bash under test, not of this one
