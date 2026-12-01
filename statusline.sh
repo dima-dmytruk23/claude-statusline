@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# claude-statusline: a status line for Claude Code.
+#
+#   user@host:~/dir (branch) [wt name] │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
+#
+# Claude Code runs this command and sends the session data as JSON on stdin
+# (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
+# absent. It is never printed as 0 or as a blank.
+#
+# The script stays portable on purpose: bash 3.2 (the /bin/bash of macOS), GNU, BSD and BusyBox
+# date, git 2.31 or later, and jq. That is why it has no mapfile, no $'\u...' escapes and no
+# associative arrays.
+#
+# Environment:
+#   STATUSLINE_TZ      time zone of the clock and of the five-hour reset (default: the machine's)
+#   CLAUDE_CONFIG_DIR  Claude Code's configuration directory; the account email is read from it
+
+input=$(cat)
+
+SEP='│'
+RESETS='↻'
+
+# The usage fields come straight from the documented input; nothing is derived or guessed.
+fields=$(printf '%s' "$input" | jq -r '
+  def humanize:
+    if . == null then null
+    elif . >= 1000000 then
+      (./1000000) as $v
+      | if ($v - ($v|floor)) < 0.05 then ($v|floor|tostring) + "M"
+        else (($v*10|floor)/10|tostring) + "M" end
+    elif . >= 1000 then
+      ((./1000) | floor | tostring) + "k"
+    else
+      (.|tostring)
+    end;
+
+  def pct:
+    if . == null then null else ((. + 0.5) | floor | tostring) + "%" end;
+
+  (.workspace.current_dir // .cwd // "") as $cwd
+  | (.context_window // {}) as $cw
+  | (if ($cw.total_input_tokens != null and $cw.context_window_size != null) then
+       "ctx " + ($cw.total_input_tokens | humanize) + "/" + ($cw.context_window_size | humanize)
+         + (if $cw.used_percentage != null then " (" + ($cw.used_percentage | pct) + ")" else "" end)
+     else null end) as $ctx
+  | ((.rate_limits.five_hour) // null) as $fh
+  | (if $fh != null and $fh.used_percentage != null then "5h " + ($fh.used_percentage | pct) else null end) as $five
+  | ((.rate_limits.seven_day) // null) as $wk
+  | (if $wk != null and $wk.used_percentage != null then "wk " + ($wk.used_percentage | pct) else null end) as $week
+  | $cwd,
+    ($ctx // ""),
+    ($five // ""),
+    (($fh.resets_at // null) | if type == "number" then (floor | tostring) else "" end),
+    ($week // "")
+' 2>/dev/null) || fields=""
+
+{
+  IFS= read -r cwd
+  IFS= read -r ctx
+  IFS= read -r five
+  IFS= read -r five_reset
+  IFS= read -r week
+} <<EOF
+$fields
+EOF
+
+# Every time on the line uses one time zone: STATUSLINE_TZ when it is set, else the machine's.
+tzdate() {
+  if [ -n "${STATUSLINE_TZ:-}" ]; then
+    TZ=$STATUSLINE_TZ date "$@"
+  else
+    date "$@"
+  fi
+}
+
+# at FORMAT EPOCH: GNU and BusyBox date take -d @EPOCH, BSD date (macOS) takes -r EPOCH.
+at() {
+  if date -d @0 +%s >/dev/null 2>&1; then
+    tzdate -d "@$2" "+$1"
+  else
+    tzdate -r "$2" "+$1"
+  fi
+}
+
+case $five_reset in
+  '' | *[!0-9]*) ;;
+  *) [ -n "$five" ] && five="$five $RESETS$(at %H:%M "$five_reset")" ;;
+esac
+
+usage=""
+for part in "$ctx" "$five" "$week" "$(tzdate +%H:%M)"; do
+  [ -z "$part" ] && continue
+  usage="${usage:+$usage $SEP }$part"
+done
+
+if [ -z "$cwd" ]; then
+  cwd=$(pwd)
+fi
+
+# The same abbreviation that bash's \w performs: $HOME, and only a whole $HOME, becomes ~.
+case $cwd in
+  "$HOME") dir='~' ;;
+  "$HOME"/*) dir="~${cwd#"$HOME"}" ;;
+  *) dir=$cwd ;;
+esac
+
+# The same chroot indicator that Debian's ~/.bashrc computes.
+chroot_part=""
+if [ -r /etc/debian_chroot ]; then
+  chroot_part="($(cat /etc/debian_chroot))"
+fi
+
+prompt=$(printf '%s\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m' \
+  "$chroot_part" "$(whoami)" "$(hostname -s)" "$dir")
+
+# The branch, or the short commit when HEAD is detached. Nothing outside a repository.
+# --no-optional-locks: the line runs on every refresh and must never take the index lock.
+branch=$(git --no-optional-locks -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null \
+  || git --no-optional-locks -C "$cwd" rev-parse --short HEAD 2>/dev/null)
+if [ -n "$branch" ]; then
+  prompt=$(printf '%s \033[01;33m(%s)\033[00m' "$prompt" "$branch")
+fi
+
+# A linked worktree: its git dir is not the repository's common git dir. The name is the
+# worktree's own directory, the one `git worktree list` prints. The main checkout prints nothing.
+gitdirs=$(git --no-optional-locks -C "$cwd" rev-parse --path-format=absolute \
+  --git-dir --git-common-dir --show-toplevel 2>/dev/null) || gitdirs=""
+{
+  IFS= read -r git_dir
+  IFS= read -r common_dir
+  IFS= read -r toplevel
+} <<EOF
+$gitdirs
+EOF
+if [ -n "$toplevel" ] && [ "$git_dir" != "$common_dir" ]; then
+  prompt=$(printf '%s \033[01;35m[wt %s]\033[00m' "$prompt" "${toplevel##*/}")
+fi
+
+# The account of the session. The input does not carry it, so it is read from Claude Code's
+# global configuration file: ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json when the session
+# runs under another configuration directory. Left out when nobody logged in with an account.
+if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+  account_file=$CLAUDE_CONFIG_DIR/.claude.json
+else
+  account_file=$HOME/.claude.json
+fi
+email=$(jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
+if [ -n "$email" ]; then
+  prompt=$(printf '%s %s \033[36m%s\033[00m' "$prompt" "$SEP" "$email")
+fi
+
+if [ -n "$usage" ]; then
+  printf '%s %s %s' "$prompt" "$SEP" "$usage"
+else
+  printf '%s' "$prompt"
+fi

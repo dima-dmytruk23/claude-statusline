@@ -1,0 +1,33 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GNU date, current bash.
+          - os: ubuntu-latest
+            bash: bash
+          # BSD date, and /bin/bash 3.2: the bash that macOS gives every user.
+          - os: macos-latest
+            bash: /bin/bash
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck statusline.sh install.sh test.sh
+      - name: test
+        env:
+          STATUSLINE_BASH: ${{ matrix.bash }}
+        run: ${{ matrix.bash }} test.sh

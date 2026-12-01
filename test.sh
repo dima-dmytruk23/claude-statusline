@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Tests for statusline.sh and install.sh. Everything runs inside a temporary HOME, so the tests
+# never touch your own ~/.claude.
+#
+#   ./test.sh                          # with the bash on PATH
+#   STATUSLINE_BASH=/bin/bash ./test.sh  # with another bash, for example macOS's bash 3.2
+
+set -u
+
+sh=${STATUSLINE_BASH:-bash}
+here=$(cd "$(dirname "$0")" && pwd -P)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/claude-statusline-test.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME=$tmp/home
+mkdir -p "$HOME"
+unset CLAUDE_CONFIG_DIR STATUSLINE_TZ
+git=(git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main)
+
+esc=$(printf '\033')
+strip() { sed "s/${esc}\[[0-9;]*m//g"; }
+
+failures=0
+ok() { printf 'ok    %s\n' "$1"; }
+bad() {
+  printf 'FAIL  %s\n      %s\n' "$1" "$2"
+  failures=$((failures + 1))
+}
+has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1" "expected '$3' in: $2" ;; esac; }
+lacks() { case $2 in *"$3"*) bad "$1" "did not expect '$3' in: $2" ;; *) ok "$1" ;; esac; }
+same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
+
+# line DIR [JSON-TAIL]: the line for a session in DIR, with ANSI colors removed.
+full='"context_window":{"total_input_tokens":123456,"context_window_size":1000000,"used_percentage":12.3},"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1800000000},"seven_day":{"used_percentage":21}}'
+line() {
+  printf '{"workspace":{"current_dir":"%s"}%s}' "$1" "${2:+,$2}" \
+    | STATUSLINE_TZ=UTC "$sh" "$here/statusline.sh" | strip
+}
+
+echo "# statusline.sh"
+
+repo=$HOME/projects/app
+mkdir -p "$repo"
+"${git[@]}" -C "$repo" init -q
+"${git[@]}" -C "$repo" commit -q --allow-empty -m init
+"${git[@]}" -C "$repo" worktree add -q -b feature/x "$HOME/projects/wt-x"
+
+out=$(line "$repo" "$full")
+has "the branch of the main checkout" "$out" "(main)"
+lacks "no worktree mark in the main checkout" "$out" "[wt"
+# shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
+has "the directory, with HOME as ~" "$out" "~/projects/app"
+has "context use" "$out" "ctx 123k/1M (12%)"
+has "five-hour use and its reset in STATUSLINE_TZ" "$out" "5h 40% ↻08:00"
+has "seven-day use" "$out" "wk 21%"
+
+out=$(line "$HOME/projects/wt-x" "$full")
+has "the branch of a linked worktree" "$out" "(feature/x)"
+has "the name of a linked worktree" "$out" "[wt wt-x]"
+
+"${git[@]}" -C "$repo" checkout -q --detach
+short=$("${git[@]}" -C "$repo" rev-parse --short HEAD)
+out=$(line "$repo")
+has "the short commit when HEAD is detached" "$out" "($short)"
+
+mkdir -p "$HOME/plain" "${HOME}2"
+out=$(line "$HOME/plain")
+lacks "no branch outside a repository" "$out" "(main)"
+lacks "no worktree mark outside a repository" "$out" "[wt"
+out=$(line "${HOME}2")
+has "a sibling of HOME keeps its full path" "$out" "${HOME}2"
+
+out=$(line "$HOME/plain" '"rate_limits":{"five_hour":{"resets_at":1800000000}}')
+lacks "no five-hour segment without its percentage" "$out" "5h"
+
+out=$(printf '{}' | "$sh" "$here/statusline.sh" | strip)
+lacks "no usage segments for an empty input" "$out" "ctx"
+printf 'not json' | "$sh" "$here/statusline.sh" >/dev/null
+same "the exit status for an input that is not JSON" "$?" "0"
+
+lacks "no email when nobody logged in" "$(line "$HOME/plain")" "example.com"
+printf '{"oauthAccount":{"emailAddress":"first@example.com"}}' >"$HOME/.claude.json"
+has "the email of the default account" "$(line "$HOME/plain")" "first@example.com"
+mkdir -p "$tmp/second"
+printf '{"oauthAccount":{"emailAddress":"second@example.com"}}' >"$tmp/second/.claude.json"
+out=$(CLAUDE_CONFIG_DIR=$tmp/second line "$HOME/plain")
+has "the email from CLAUDE_CONFIG_DIR" "$out" "second@example.com"
+lacks "not the default account under CLAUDE_CONFIG_DIR" "$out" "first@example.com"
+
+echo "# install.sh"
+
+install() { "$sh" "$here/install.sh" "$@"; }
+settings=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude"
+printf '{"model":"opus","statusLine":{"type":"command","command":"old"}}\n' >"$settings"
+
+out=$(install --tz Europe/Kyiv 2>&1)
+same "the exit status of an install" "$?" "0"
+has "the previous statusLine is named" "$out" '"command":"old"'
+command=$(jq -r .statusLine.command "$settings")
+same "the command" "$command" "STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'"
+same "the refresh interval" "$(jq .statusLine.refreshInterval "$settings")" "15"
+same "other keys are kept" "$(jq -r .model "$settings")" "opus"
+same "the link" "$(readlink "$HOME/.claude/statusline.sh")" "$here/statusline.sh"
+backups=0
+for backup in "$settings".bak.*; do [ -e "$backup" ] && backups=$((backups + 1)); done
+same "one backup of settings.json" "$backups" "1"
+out=$(printf '{}' | sh -c "$command" | strip)
+has "the installed command runs" "$out" "@$(hostname -s)"
+
+has "a second install changes nothing" "$(install --tz Europe/Kyiv 2>&1)" "already has"
+
+before=$(cat "$settings")
+install --tz Mars/Olympus >/dev/null 2>&1
+same "an unknown time zone is refused" "$?" "1"
+install --refresh 0 >/dev/null 2>&1
+same "a zero refresh is refused" "$?" "1"
+same "a refused install leaves settings.json alone" "$(cat "$settings")" "$before"
+
+mkdir -p "$tmp/dotfiles"
+mv "$settings" "$tmp/dotfiles/settings.json"
+ln -s "$tmp/dotfiles/settings.json" "$settings"
+install --refresh 30 >/dev/null 2>&1
+if [ -L "$settings" ]; then ok "a symlinked settings.json stays a link"; else bad "a symlinked settings.json stays a link" "it became a file"; fi
+same "the refresh interval reaches the linked file" "$(jq .statusLine.refreshInterval "$tmp/dotfiles/settings.json")" "30"
+
+out=$(CLAUDE_CONFIG_DIR=$tmp/third install 2>&1)
+same "an install into a new configuration directory" "$?" "0"
+same "the command names its configuration directory" "$(jq -r .statusLine.command "$tmp/third/settings.json")" \
+  "CLAUDE_CONFIG_DIR='$tmp/third' bash '$tmp/third/statusline.sh'"
+
+printf '{not json' >"$tmp/third/settings.json"
+CLAUDE_CONFIG_DIR=$tmp/third install >/dev/null 2>&1
+same "a settings.json that is not JSON is refused" "$?" "1"
+same "and left alone" "$(cat "$tmp/third/settings.json")" "{not json"
+
+install --uninstall >/dev/null 2>&1
+same "uninstall removes the statusLine" "$(jq -c '.statusLine // "none"' "$settings")" '"none"'
+same "uninstall keeps other keys" "$(jq -r .model "$settings")" "opus"
+if [ -e "$HOME/.claude/statusline.sh" ]; then bad "uninstall removes the link" "it is still there"; else ok "uninstall removes the link"; fi
+
+# shellcheck disable=SC2016 # the version of the bash under test, not of this one
+printf '\n%s\n' "$("$sh" -c 'echo "bash $BASH_VERSION"')"
+if [ "$failures" -gt 0 ]; then
+  printf '%s test(s) failed\n' "$failures"
+  exit 1
+fi
+echo "all tests passed"
