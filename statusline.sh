@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude-statusline: a status line for Claude Code.
 #
-#   user@host:~/dir (branch) [wt name] │ you@example.com │ Opus 5.5 │ effort xhigh │ ctx 123k/1M (12%) │ ...
+#   user@host:~/p/app (branch* #714) [wt name] │ you@example.com │ Opus 5.5 │ effort xhigh │ ctx 12% ...
 #
 # Claude Code runs this command and sends the session data as JSON on stdin
 # (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
@@ -19,8 +19,10 @@
 # `statusline.sh --list` prints the catalog below. install.sh builds its menu from it, so a new
 # segment needs a line here and nowhere else in the installer.
 
-CATALOG='dir      on  user@host:~/projects/app
+CATALOG='dir      on  user@host:~/p/app
 branch   on  (main)
+dirty    off (main*)
+pr       on  (main #714)
 worktree off [wt wt-x]
 email    on  you@example.com
 model    off Opus 5.5
@@ -96,9 +98,11 @@ fields=$(printf '%s' "$input" | jq_lines -r '
     $model,
     $effort,
     ($ctx // ""),
+    ($cw.used_percentage // null | if type == "number" then ((. + 0.5) | floor | tostring) else "" end),
     ($five // ""),
     (($fh.resets_at // null) | if type == "number" then (floor | tostring) else "" end),
-    ($week // "")
+    ($week // ""),
+    (.pr.number // null | if type == "number" then tostring elif type == "string" then . else "" end)
 ' 2>/dev/null) || fields=""
 
 {
@@ -106,9 +110,11 @@ fields=$(printf '%s' "$input" | jq_lines -r '
   IFS= read -r model
   IFS= read -r effort
   IFS= read -r ctx
+  IFS= read -r ctx_pct
   IFS= read -r five
   IFS= read -r five_reset
   IFS= read -r week
+  IFS= read -r pr
 } <<EOF
 $fields
 EOF
@@ -163,6 +169,20 @@ if on dir; then
     "$HOME"/*) dir="~${cwd#"$HOME"}" ;;
     *) dir=$cwd ;;
   esac
+  # Every directory but the last shrinks to its first character, as fish shows it: ~/w/a/app.
+  # A hidden directory keeps its dot and one more character. A name that starts with another
+  # character than an ASCII letter, digit, _ or - stays whole: one byte of it is not a character.
+  short="" rest=$dir
+  while [ "${rest#*/}" != "$rest" ]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    case $part in
+      .?*) part=${part:0:2} ;;
+      [A-Za-z0-9_-]*) part=${part:0:1} ;;
+    esac
+    short="$short$part/"
+  done
+  dir=$short$rest
   # The short host name. `hostname -s` would do it, but the hostname of Git Bash has no -s.
   host=$(hostname 2>/dev/null)
   host=${host%%.*}
@@ -175,14 +195,27 @@ if on dir; then
     "$chroot_part" "$(whoami)" "$host" "$dir")"
 fi
 
+branch=""
 if on branch; then
   # The branch, or the short commit when HEAD is detached. Nothing outside a repository.
   # --no-optional-locks: the line runs on every refresh and must never take the index lock.
   branch=$(git --no-optional-locks -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null \
     || git --no-optional-locks -C "$cwd" rev-parse --short HEAD 2>/dev/null)
-  if [ -n "$branch" ]; then
-    beside "$(printf '\033[01;33m(%s)\033[00m' "$branch")"
+fi
+if [ -n "$branch" ]; then
+  # A * marks changes to tracked files. It costs one `git status` per refresh, so it is off by
+  # default. Untracked files do not count: listing them is the slow part of `git status`.
+  if on dirty && [ -n "$(git --no-optional-locks -C "$cwd" status --porcelain \
+    --untracked-files=no 2>/dev/null | head -n 1)" ]; then
+    branch="$branch*"
   fi
+  # Claude Code sends the number of the pull request of the branch, so this costs nothing.
+  if on pr && [ -n "$pr" ]; then
+    branch="$branch #$pr"
+  fi
+  beside "$(printf '\033[01;33m(%s)\033[00m' "$branch")"
+elif on pr && [ -n "$pr" ]; then
+  beside "$(printf '\033[01;33m#%s\033[00m' "$pr")"
 fi
 
 if on worktree; then
@@ -219,6 +252,22 @@ fi
 on model || model=""
 on effort || effort=""
 on ctx || ctx=""
+# The context turns yellow from 50% and red from 80%, the time to think about /compact.
+case $ctx_pct in
+  '' | *[!0-9]*) ;;
+  *)
+    if [ -n "$ctx" ]; then
+      if [ "$ctx_pct" -ge 80 ]; then
+        color=31
+      elif [ "$ctx_pct" -ge 50 ]; then
+        color=33
+      else
+        color=32
+      fi
+      ctx=$(printf '\033[%sm%s\033[00m' "$color" "$ctx")
+    fi
+    ;;
+esac
 on 5h || five=""
 on wk || week=""
 clock=""

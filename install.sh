@@ -103,11 +103,16 @@ if [ -f "$settings" ]; then
   jq empty "$settings" >/dev/null 2>&1 || die "$settings is not valid JSON; fix it first"
 fi
 
-# The statusLine command, when this script set it; nothing otherwise.
+# The statusLine command, when this script set it; nothing otherwise. The paths are compared here
+# and not in jq: Git Bash rewrites a path argument for jq.exe into the C:/... form, so a path
+# given to jq with --arg would never match the /c/... path inside the stored command.
 our_command() {
+  local command
   [ -f "$settings" ] || return 0
-  jq -r --arg script "$script" --arg old "$old_link" \
-    '(.statusLine.command? // "") | select(contains($script) or contains($old))' "$settings"
+  command=$(jq -r '.statusLine.command? // ""' "$settings")
+  case $command in
+    *"$script"* | *"$old_link"*) printf '%s' "$command" ;;
+  esac
 }
 
 # remove_old_link: removes the link of an older version, and only when it points into this clone.
@@ -252,6 +257,7 @@ if [ ! -f "$settings" ]; then
 fi
 
 previous=$(jq -c '.statusLine // empty' "$settings")
+# Git Bash leaves this argument alone: it starts with STATUSLINE_SHOW=', not with a path.
 wanted=$(jq -cn --arg command "$command" --argjson refresh "$refresh" \
   '{type: "command", command: $command, refreshInterval: $refresh}')
 if [ "$previous" = "$wanted" ]; then

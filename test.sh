@@ -48,7 +48,7 @@ mkdir -p "$repo"
 out=$(line "$repo" "$full")
 has "the branch of the main checkout" "$out" "(main)"
 # shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
-has "the directory, with HOME as ~" "$out" "~/projects/app"
+has "the directory, with HOME as ~ and the parents shortened" "$out" "~/p/app"
 has "context use" "$out" "ctx 123k/1M (12%)"
 has "five-hour use and its reset in STATUSLINE_TZ" "$out" "5h 40% ↻08:00"
 has "seven-day use" "$out" "wk 21%"
@@ -65,8 +65,9 @@ has "the short commit when HEAD is detached" "$out" "($short)"
 mkdir -p "$HOME/plain" "${HOME}2"
 out=$(line "$HOME/plain")
 lacks "no branch outside a repository" "$out" "(main)"
-out=$(line "${HOME}2")
-has "a sibling of HOME keeps its full path" "$out" "${HOME}2"
+out=$(STATUSLINE_SHOW=dir line "${HOME}2")
+lacks "a sibling of HOME gets no ~" "$out" "~"
+has "a sibling of HOME keeps its own name" "$out" "/home2"
 
 out=$(line "$HOME/plain" '"rate_limits":{"five_hour":{"resets_at":1800000000}}')
 lacks "no five-hour segment without its percentage" "$out" "5h"
@@ -106,11 +107,52 @@ cat >"$tmp/bin/cygpath" <<EOF
 EOF
 chmod +x "$tmp/bin/cygpath"
 # shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
-same "a Windows path goes through cygpath" "$(PATH=$tmp/bin:$PATH STATUSLINE_SHOW=dir line 'C:\\Users\\me\\projects\\app' | sed 's/.*://')" "~/projects/app"
+same "a Windows path goes through cygpath" "$(PATH=$tmp/bin:$PATH STATUSLINE_SHOW=dir line 'C:\\Users\\me\\projects\\app' | sed 's/.*://')" "~/p/app"
+
+# shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
+{
+  dirs() { STATUSLINE_SHOW=dir line "$1" | sed 's/.*://'; }
+  same "a hidden parent keeps its dot and one character" "$(dirs "$HOME/.config/tool")" "~/.c/tool"
+  same "the root stays /" "$(dirs /)" "/"
+  same "a path outside HOME is shortened too" "$(dirs /usr/local/lib)" "/u/l/lib"
+  same "a parent that starts with a non-ASCII character stays whole" "$(dirs "$HOME/проекты/app")" "~/проекты/app"
+}
+
+withpr=$full',"pr":{"number":714}'
+same "the pull request beside the branch" "$(STATUSLINE_SHOW=branch,pr line "$wt" "$withpr")" "(feature/x #714)"
+same "the pull request without the branch" "$(STATUSLINE_SHOW='pr' line "$wt" "$withpr")" "#714"
+same "no pull request, no number" "$(STATUSLINE_SHOW=branch,pr line "$wt" "$full")" "(feature/x)"
+
+"${git[@]}" -C "$wt" commit -q --allow-empty -m wt
+printf 'a\n' >"$wt/tracked"
+"${git[@]}" -C "$wt" add tracked
+"${git[@]}" -C "$wt" commit -q -m tracked
+same "no * on a clean branch" "$(STATUSLINE_SHOW=branch,dirty line "$wt")" "(feature/x)"
+printf 'b\n' >"$wt/untracked"
+same "no * for an untracked file" "$(STATUSLINE_SHOW=branch,dirty line "$wt")" "(feature/x)"
+printf 'b\n' >>"$wt/tracked"
+same "a * for a changed tracked file" "$(STATUSLINE_SHOW=branch,dirty line "$wt")" "(feature/x*)"
+same "the * comes before the pull request" "$(STATUSLINE_SHOW=branch,dirty,pr line "$wt" "$withpr")" "(feature/x* #714)"
+same "no * when dirty is off" "$(STATUSLINE_SHOW=branch line "$wt")" "(feature/x)"
+"${git[@]}" -C "$wt" checkout -q -- tracked
+rm "$wt/untracked"
+
+# raw PCT: the line with only the context segment, colors kept.
+raw() {
+  printf '{"context_window":{"total_input_tokens":1,"context_window_size":10,"used_percentage":%s}}' "$1" \
+    | STATUSLINE_SHOW=ctx "$sh" "$here/statusline.sh"
+}
+esc=$(printf '\033')
+has "the context is green below 50%" "$(raw 49.4)" "${esc}[32mctx"
+has "the context is yellow from 50%" "$(raw 50)" "${esc}[33mctx"
+has "the context is yellow below 80%" "$(raw 79.4)" "${esc}[33mctx"
+has "the context is red from 80%" "$(raw 80)" "${esc}[31mctx"
 
 catalog=$("$sh" "$here/statusline.sh" --list)
 while read -r name _; do
-  out=$(STATUSLINE_SHOW=$name line "$wt" "$full")
+  # The * only marks the branch, so alone it shows nothing.
+  [ "$name" = dirty ] && continue
+  out=$(STATUSLINE_SHOW=$name line "$wt" "$withpr")
   case $out in
     "" | *"│"*) bad "the segment $name alone shows one part" "got: '$out'" ;;
     *) ok "the segment $name alone shows one part" ;;
@@ -148,6 +190,11 @@ same "COLUMNS sets the width" "$(STATUSLINE_SHOW=$all COLUMNS=50 line "$HOME/pla
 same "STATUSLINE_WIDTH wins over COLUMNS" "$(STATUSLINE_SHOW=$all COLUMNS=50 STATUSLINE_WIDTH=0 line "$HOME/plain" "$full" | awk 'END { print NR }')" "1"
 
 echo "# install.sh"
+
+# Git Bash on Windows makes a copy for `ln -s`, so there the tests about links are left out.
+links=1
+ln -s "$here/README.md" "$tmp/link-probe" 2>/dev/null && [ -L "$tmp/link-probe" ] || links=0
+[ "$links" -eq 1 ] || echo "(ln -s makes no link here: the tests leave out links)"
 
 # Git Bash on Windows has no time zone database, so there the --tz tests are left out.
 tzpart="STATUSLINE_TZ='Europe/Kyiv' "
@@ -199,13 +246,15 @@ install --show worktree,branch >/dev/null 2>&1
 command=$(jq -r .statusLine.command "$settings")
 has "--show takes names, in any order" "$command" "STATUSLINE_SHOW='branch,worktree'"
 [ -n "$tzpart" ] && has "a run without --tz keeps the time zone" "$command" "$tzpart"
-install --show 4,2 >/dev/null 2>&1
+# num NAME: the number of a segment in the menu, which is its line in the catalog.
+num() { printf '%s\n' "$catalog" | awk -v name="$1" '$1 == name { print NR }'; }
+install --show "$(num email),$(num branch)" >/dev/null 2>&1
 has "--show takes numbers" "$(jq -r .statusLine.command "$settings")" "STATUSLINE_SHOW='branch,email'"
 
 ask() { "$sh" "$here/install.sh" --ask; }
-out=$(printf '1 3\n' | ask 2>&1)
-has "the menu marks the current choice" "$out" "[x] 2) branch"
-has "the menu shows the other segments" "$out" "[ ] 3) worktree"
+out=$(printf '%s %s\n' "$(num dir)" "$(num worktree)" | ask 2>&1)
+has "the menu marks the current choice" "$out" "[x] $(num branch)) branch"
+has "the menu shows the other segments" "$out" "[ ] $(num worktree)) worktree"
 has "--ask takes the answer" "$(jq -r .statusLine.command "$settings")" "STATUSLINE_SHOW='dir,worktree'"
 has "Enter keeps the current choice" "$(printf '\n' | ask 2>&1)" "already has"
 printf 'nope\n' | ask >/dev/null 2>&1
@@ -217,12 +266,14 @@ command=$(jq -r .statusLine.command "$settings")
 lacks "--tz local drops the time zone" "$command" "STATUSLINE_TZ"
 has "--tz local keeps the choice" "$command" "STATUSLINE_SHOW='dir,worktree'"
 
-mkdir -p "$tmp/dotfiles"
-mv "$settings" "$tmp/dotfiles/settings.json"
-ln -s "$tmp/dotfiles/settings.json" "$settings"
-install --refresh 30 >/dev/null 2>&1
-if [ -L "$settings" ]; then ok "a symlinked settings.json stays a link"; else bad "a symlinked settings.json stays a link" "it became a file"; fi
-same "the refresh interval reaches the linked file" "$(jq .statusLine.refreshInterval "$tmp/dotfiles/settings.json")" "30"
+if [ "$links" -eq 1 ]; then
+  mkdir -p "$tmp/dotfiles"
+  mv "$settings" "$tmp/dotfiles/settings.json"
+  ln -s "$tmp/dotfiles/settings.json" "$settings"
+  install --refresh 30 >/dev/null 2>&1
+  if [ -L "$settings" ]; then ok "a symlinked settings.json stays a link"; else bad "a symlinked settings.json stays a link" "it became a file"; fi
+  same "the refresh interval reaches the linked file" "$(jq .statusLine.refreshInterval "$tmp/dotfiles/settings.json")" "30"
+fi
 
 out=$(CLAUDE_CONFIG_DIR=$tmp/third install 2>&1)
 same "an install into a new configuration directory" "$?" "0"
@@ -239,7 +290,7 @@ same "uninstall removes the statusLine" "$(jq -c '.statusLine // "none"' "$setti
 same "uninstall keeps other keys" "$(jq -r .model "$settings")" "opus"
 
 # The first versions ran the line through a link in the configuration directory.
-ln -s "$here/statusline.sh" "$HOME/.claude/statusline.sh"
+[ "$links" -eq 1 ] && ln -s "$here/statusline.sh" "$HOME/.claude/statusline.sh"
 jq --arg command "${tzpart}bash '$HOME/.claude/statusline.sh'" \
   '.statusLine = {type: "command", command: $command, refreshInterval: 20}' "$settings" >"$tmp/old.json"
 cat "$tmp/old.json" >"$settings"
@@ -247,7 +298,9 @@ install >/dev/null 2>&1
 same "an old install moves to the clone, keeping its time zone and refresh" \
   "$(jq -c '[.statusLine.command, .statusLine.refreshInterval]' "$settings")" \
   "[\"STATUSLINE_SHOW='$default' ${tzpart}bash '$here/statusline.sh'\",20]"
-if [ -e "$HOME/.claude/statusline.sh" ]; then bad "the old link is removed" "it is still there"; else ok "the old link is removed"; fi
+if [ "$links" -eq 1 ]; then
+  if [ -e "$HOME/.claude/statusline.sh" ]; then bad "the old link is removed" "it is still there"; else ok "the old link is removed"; fi
+fi
 
 # shellcheck disable=SC2016 # the version of the bash under test, not of this one
 printf '\n%s\n' "$("$sh" -c 'echo "bash $BASH_VERSION"')"
