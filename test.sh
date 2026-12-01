@@ -47,7 +47,6 @@ mkdir -p "$repo"
 
 out=$(line "$repo" "$full")
 has "the branch of the main checkout" "$out" "(main)"
-lacks "no worktree mark in the main checkout" "$out" "[wt"
 # shellcheck disable=SC2088 # the line prints a literal ~, as bash's \w does
 has "the directory, with HOME as ~" "$out" "~/projects/app"
 has "context use" "$out" "ctx 123k/1M (12%)"
@@ -56,7 +55,7 @@ has "seven-day use" "$out" "wk 21%"
 
 out=$(line "$HOME/projects/wt-x" "$full")
 has "the branch of a linked worktree" "$out" "(feature/x)"
-has "the name of a linked worktree" "$out" "[wt wt-x]"
+lacks "no worktree mark" "$out" "[wt"
 
 "${git[@]}" -C "$repo" checkout -q --detach
 short=$("${git[@]}" -C "$repo" rev-parse --short HEAD)
@@ -66,7 +65,6 @@ has "the short commit when HEAD is detached" "$out" "($short)"
 mkdir -p "$HOME/plain" "${HOME}2"
 out=$(line "$HOME/plain")
 lacks "no branch outside a repository" "$out" "(main)"
-lacks "no worktree mark outside a repository" "$out" "[wt"
 out=$(line "${HOME}2")
 has "a sibling of HOME keeps its full path" "$out" "${HOME}2"
 

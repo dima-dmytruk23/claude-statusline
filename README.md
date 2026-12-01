@@ -5,7 +5,7 @@ The line shows where the session works and which account it uses. It also shows 
 context and of the plan limits the session used.
 
 ```text
-user@host:~/projects/app (feature/x) [wt wt-x] │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
+user@host:~/projects/app (feature/x) │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
 ```
 
 ## What the line shows
@@ -14,7 +14,6 @@ user@host:~/projects/app (feature/x) [wt wt-x] │ you@example.com │ ctx 123k/
 |---|---|
 | `user@host:~/projects/app` | The user, the machine, and the directory of the session. |
 | `(feature/x)` | The git branch. When HEAD is detached, the short commit. |
-| `[wt wt-x]` | The name of the git worktree. It shows only in a linked worktree, not in the main checkout. |
 | `you@example.com` | The account that the session uses. |
 | `ctx 123k/1M (12%)` | The tokens in the context window, the window size, and the percentage used. |
 | `5h 40% ↻23:20` | The use of the five-hour limit. After `↻`, the time of the next reset. |
@@ -28,7 +27,7 @@ The limits show only for Claude.ai subscription plans.
 
 - Claude Code
 - bash 3.2 or later. The `/bin/bash` of macOS is enough.
-- git 2.31 or later
+- git 2.15 or later
 - [jq](https://jqlang.org)
 
 ## Install
@@ -105,7 +104,7 @@ If nobody logged in with an account, the line shows no email.
 - If a session uses an API key (`ANTHROPIC_API_KEY`) instead of an account login, the line can show
   the email of the last account login on that machine.
 - The line shows the directory of the session. If Claude changes the directory only inside a Bash
-  command, the branch and the worktree do not change.
+  command, the branch does not change.
 - Subagents do not get a status line of their own.
 - A Claude Code plugin cannot set a status line. For that reason, this project is a script and an
   installer, not a plugin.

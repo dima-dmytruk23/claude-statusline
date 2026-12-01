@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # claude-statusline: a status line for Claude Code.
 #
-#   user@host:~/dir (branch) [wt name] │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
+#   user@host:~/dir (branch) │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
 #
 # Claude Code runs this command and sends the session data as JSON on stdin
 # (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
 # absent. It is never printed as 0 or as a blank.
 #
 # The script stays portable on purpose: bash 3.2 (the /bin/bash of macOS), GNU, BSD and BusyBox
-# date, git 2.31 or later, and jq. That is why it has no mapfile, no $'\u...' escapes and no
+# date, git 2.15 or later, and jq. That is why it has no mapfile, no $'\u...' escapes and no
 # associative arrays.
 #
 # Environment:
@@ -119,21 +119,6 @@ branch=$(git --no-optional-locks -C "$cwd" symbolic-ref --quiet --short HEAD 2>/
   || git --no-optional-locks -C "$cwd" rev-parse --short HEAD 2>/dev/null)
 if [ -n "$branch" ]; then
   prompt=$(printf '%s \033[01;33m(%s)\033[00m' "$prompt" "$branch")
-fi
-
-# A linked worktree: its git dir is not the repository's common git dir. The name is the
-# worktree's own directory, the one `git worktree list` prints. The main checkout prints nothing.
-gitdirs=$(git --no-optional-locks -C "$cwd" rev-parse --path-format=absolute \
-  --git-dir --git-common-dir --show-toplevel 2>/dev/null) || gitdirs=""
-{
-  IFS= read -r git_dir
-  IFS= read -r common_dir
-  IFS= read -r toplevel
-} <<EOF
-$gitdirs
-EOF
-if [ -n "$toplevel" ] && [ "$git_dir" != "$common_dir" ]; then
-  prompt=$(printf '%s \033[01;35m[wt %s]\033[00m' "$prompt" "${toplevel##*/}")
 fi
 
 # The account of the session. The input does not carry it, so it is read from Claude Code's
