@@ -10,16 +10,18 @@ user@host:~/projects/app (feature/x) │ you@example.com │ ctx 123k/1M (12%) �
 
 ## What the line shows
 
-| Segment | Meaning |
-|---|---|
-| `user@host:~/projects/app` | The user, the machine, and the directory of the session. |
-| `(feature/x)` | The git branch. When HEAD is detached, the short commit. |
-| `you@example.com` | The account that the session uses. |
-| `ctx 123k/1M (12%)` | The tokens in the context window, the window size, and the percentage used. |
-| `5h 40% ↻23:20` | The use of the five-hour limit. After `↻`, the time of the next reset. |
-| `wk 21%` | The use of the seven-day limit. |
-| `20:50` | The current time. |
+| Name | Default | Example | Meaning |
+|---|---|---|---|
+| `dir` | on | `user@host:~/projects/app` | The user, the machine, and the directory of the session. |
+| `branch` | on | `(feature/x)` | The git branch. When HEAD is detached, the short commit. |
+| `worktree` | off | `[wt wt-x]` | The name of the git worktree. It shows only in a linked worktree, not in the main checkout. |
+| `email` | on | `you@example.com` | The account that the session uses. |
+| `ctx` | on | `ctx 123k/1M (12%)` | The tokens in the context window, the window size, and the percentage used. |
+| `5h` | on | `5h 40% ↻23:20` | The use of the five-hour limit. After `↻`, the time of the next reset. |
+| `wk` | on | `wk 21%` | The use of the seven-day limit. |
+| `clock` | on | `20:50` | The current time. |
 
+You choose the segments when you install. The line always shows them in the order of this table.
 If Claude Code does not send the data for a segment, the line leaves that segment out.
 The limits show only for Claude.ai subscription plans.
 
@@ -27,7 +29,7 @@ The limits show only for Claude.ai subscription plans.
 
 - Claude Code
 - bash 3.2 or later. The `/bin/bash` of macOS is enough.
-- git 2.15 or later
+- git 2.15 or later. The `worktree` segment needs git 2.31 or later.
 - [jq](https://jqlang.org)
 
 ## Install
@@ -45,6 +47,23 @@ The limits show only for Claude.ai subscription plans.
    ~/.claude-statusline/install.sh --tz Europe/Kyiv
    ```
 
+   On a terminal, the installer shows the segments and asks which ones to show:
+
+   ```text
+   Choose what the status line shows. [x] marks the current choice.
+     [x] 1) dir       user@host:~/projects/app
+     [x] 2) branch    (main)
+     [ ] 3) worktree  [wt wt-x]
+     ...
+   Type numbers or names, separated by spaces. Press Enter to keep [x]: 2 3
+   ```
+
+   To choose without the menu, for example in a script, use `--show`:
+
+   ```sh
+   ~/.claude-statusline/install.sh --show branch,worktree,ctx,clock
+   ```
+
 3. Start a new Claude Code session.
 
 The installer changes only your user configuration in `~/.claude`:
@@ -54,13 +73,17 @@ The installer changes only your user configuration in `~/.claude`:
 - Before it changes `settings.json`, it writes a copy to `settings.json.bak.<timestamp>`.
 - If `settings.json` already has a `statusLine`, the installer prints it before it replaces it.
 
-You can run the installer again. If nothing changed, it changes nothing.
+You can run the installer again. Without options, it keeps the segments, the time zone, and the
+refresh interval that it set before. If nothing changed, it changes nothing. To change only the
+segments, run it again on a terminal and answer the menu.
 
 ### Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--tz ZONE` | the time zone of the machine | The time zone of the clock and of the reset time, for example `Europe/Kyiv`. |
+| `--show LIST` | the segments marked on | The segments to show, as names or numbers, separated by commas. On a terminal without `--show`, the installer asks. |
+| `--ask` | | Ask which segments to show, also when the input is not a terminal. |
+| `--tz ZONE` | the time zone of the machine | The time zone of the clock and of the reset time, for example `Europe/Kyiv`. Use `local` to go back to the time zone of the machine. |
 | `--refresh SECONDS` | `15` | Redraw the line every SECONDS. If there is no refresh, the clock moves only on events from Claude Code. |
 | `--uninstall` | | Remove the `statusLine` key and the link that the installer made. |
 

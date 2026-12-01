@@ -55,7 +55,7 @@ has "seven-day use" "$out" "wk 21%"
 
 out=$(line "$HOME/projects/wt-x" "$full")
 has "the branch of a linked worktree" "$out" "(feature/x)"
-lacks "no worktree mark" "$out" "[wt"
+lacks "no worktree mark by default" "$out" "[wt"
 
 "${git[@]}" -C "$repo" checkout -q --detach
 short=$("${git[@]}" -C "$repo" rev-parse --short HEAD)
@@ -85,9 +85,32 @@ out=$(CLAUDE_CONFIG_DIR=$tmp/second line "$HOME/plain")
 has "the email from CLAUDE_CONFIG_DIR" "$out" "second@example.com"
 lacks "not the default account under CLAUDE_CONFIG_DIR" "$out" "first@example.com"
 
+echo "# segments"
+
+wt=$HOME/projects/wt-x
+same "the branch and the worktree" "$(STATUSLINE_SHOW=branch,worktree line "$wt" "$full")" "(feature/x) [wt wt-x]"
+same "the worktree only" "$(STATUSLINE_SHOW=worktree line "$wt" "$full")" "[wt wt-x]"
+same "the branch only" "$(STATUSLINE_SHOW=branch line "$wt" "$full")" "(feature/x)"
+same "no worktree mark in the main checkout" "$(STATUSLINE_SHOW=worktree line "$repo" "$full")" ""
+same "the order of the catalog, not of the list" "$(STATUSLINE_SHOW=wk,ctx line "$wt" "$full")" "ctx 123k/1M (12%) │ wk 21%"
+same "an unknown segment shows nothing" "$(STATUSLINE_SHOW=bogus line "$wt" "$full")" ""
+
+catalog=$("$sh" "$here/statusline.sh" --list)
+while read -r name _; do
+  out=$(STATUSLINE_SHOW=$name line "$wt" "$full")
+  case $out in
+    "" | *"│"*) bad "the segment $name alone shows one part" "got: '$out'" ;;
+    *) ok "the segment $name alone shows one part" ;;
+  esac
+done <<EOF
+$catalog
+EOF
+
 echo "# install.sh"
 
-install() { "$sh" "$here/install.sh" "$@"; }
+# The installer asks on a terminal, so the tests give it no terminal.
+install() { "$sh" "$here/install.sh" "$@" </dev/null; }
+default=$(printf '%s\n' "$catalog" | awk '$2 == "on" { print $1 }' | paste -sd, -)
 settings=$HOME/.claude/settings.json
 mkdir -p "$HOME/.claude"
 printf '{"model":"opus","statusLine":{"type":"command","command":"old"}}\n' >"$settings"
@@ -96,7 +119,7 @@ out=$(install --tz Europe/Kyiv 2>&1)
 same "the exit status of an install" "$?" "0"
 has "the previous statusLine is named" "$out" '"command":"old"'
 command=$(jq -r .statusLine.command "$settings")
-same "the command" "$command" "STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'"
+same "the command" "$command" "STATUSLINE_SHOW='$default' STATUSLINE_TZ='Europe/Kyiv' bash '$HOME/.claude/statusline.sh'"
 same "the refresh interval" "$(jq .statusLine.refreshInterval "$settings")" "15"
 same "other keys are kept" "$(jq -r .model "$settings")" "opus"
 same "the link" "$(readlink "$HOME/.claude/statusline.sh")" "$here/statusline.sh"
@@ -113,7 +136,35 @@ install --tz Mars/Olympus >/dev/null 2>&1
 same "an unknown time zone is refused" "$?" "1"
 install --refresh 0 >/dev/null 2>&1
 same "a zero refresh is refused" "$?" "1"
+install --show bogus >/dev/null 2>&1
+same "an unknown segment is refused" "$?" "1"
+install --show '' >/dev/null 2>&1
+same "an empty list is refused" "$?" "1"
+install --show branch --ask >/dev/null 2>&1
+same "--show and --ask together are refused" "$?" "1"
 same "a refused install leaves settings.json alone" "$(cat "$settings")" "$before"
+
+install --show worktree,branch >/dev/null 2>&1
+command=$(jq -r .statusLine.command "$settings")
+has "--show takes names, in any order" "$command" "STATUSLINE_SHOW='branch,worktree'"
+has "a run without --tz keeps the time zone" "$command" "STATUSLINE_TZ='Europe/Kyiv'"
+install --show 4,2 >/dev/null 2>&1
+has "--show takes numbers" "$(jq -r .statusLine.command "$settings")" "STATUSLINE_SHOW='branch,email'"
+
+ask() { "$sh" "$here/install.sh" --ask; }
+out=$(printf '1 3\n' | ask 2>&1)
+has "the menu marks the current choice" "$out" "[x] 2) branch"
+has "the menu shows the other segments" "$out" "[ ] 3) worktree"
+has "--ask takes the answer" "$(jq -r .statusLine.command "$settings")" "STATUSLINE_SHOW='dir,worktree'"
+has "Enter keeps the current choice" "$(printf '\n' | ask 2>&1)" "already has"
+printf 'nope\n' | ask >/dev/null 2>&1
+same "an unknown answer is refused" "$?" "1"
+has "a run without options keeps the choice" "$(install 2>&1)" "already has"
+
+install --tz local >/dev/null 2>&1
+command=$(jq -r .statusLine.command "$settings")
+lacks "--tz local drops the time zone" "$command" "STATUSLINE_TZ"
+has "--tz local keeps the choice" "$command" "STATUSLINE_SHOW='dir,worktree'"
 
 mkdir -p "$tmp/dotfiles"
 mv "$settings" "$tmp/dotfiles/settings.json"
@@ -125,7 +176,7 @@ same "the refresh interval reaches the linked file" "$(jq .statusLine.refreshInt
 out=$(CLAUDE_CONFIG_DIR=$tmp/third install 2>&1)
 same "an install into a new configuration directory" "$?" "0"
 same "the command names its configuration directory" "$(jq -r .statusLine.command "$tmp/third/settings.json")" \
-  "CLAUDE_CONFIG_DIR='$tmp/third' bash '$tmp/third/statusline.sh'"
+  "STATUSLINE_SHOW='$default' CLAUDE_CONFIG_DIR='$tmp/third' bash '$tmp/third/statusline.sh'"
 
 printf '{not json' >"$tmp/third/settings.json"
 CLAUDE_CONFIG_DIR=$tmp/third install >/dev/null 2>&1

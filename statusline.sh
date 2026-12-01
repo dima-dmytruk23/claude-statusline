@@ -1,19 +1,53 @@
 #!/usr/bin/env bash
 # claude-statusline: a status line for Claude Code.
 #
-#   user@host:~/dir (branch) │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
+#   user@host:~/dir (branch) [wt name] │ you@example.com │ ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
 #
 # Claude Code runs this command and sends the session data as JSON on stdin
 # (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
 # absent. It is never printed as 0 or as a blank.
 #
 # The script stays portable on purpose: bash 3.2 (the /bin/bash of macOS), GNU, BSD and BusyBox
-# date, git 2.15 or later, and jq. That is why it has no mapfile, no $'\u...' escapes and no
-# associative arrays.
+# date, git 2.15 or later (2.31 for the worktree segment), and jq. That is why it has no mapfile,
+# no $'\u...' escapes and no associative arrays.
 #
 # Environment:
+#   STATUSLINE_SHOW    the segments to show, comma-separated (default: the ones marked "on" below)
 #   STATUSLINE_TZ      time zone of the clock and of the five-hour reset (default: the machine's)
 #   CLAUDE_CONFIG_DIR  Claude Code's configuration directory; the account email is read from it
+#
+# `statusline.sh --list` prints the catalog below. install.sh builds its menu from it, so a new
+# segment needs a line here and nowhere else in the installer.
+
+CATALOG='dir      on  user@host:~/projects/app
+branch   on  (main)
+worktree off [wt wt-x]
+email    on  you@example.com
+ctx      on  ctx 123k/1M (12%)
+5h       on  5h 40% ↻23:20
+wk       on  wk 21%
+clock    on  20:50'
+
+if [ "${1:-}" = "--list" ]; then
+  printf '%s\n' "$CATALOG"
+  exit 0
+fi
+
+default_show=""
+while read -r name state _; do
+  [ "$state" = on ] && default_show="${default_show:+$default_show,}$name"
+done <<EOF
+$CATALOG
+EOF
+show=${STATUSLINE_SHOW:-$default_show}
+
+# on NAME: whether the segment NAME is chosen.
+on() {
+  case ",$show," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 input=$(cat)
 
@@ -87,55 +121,82 @@ case $five_reset in
   *) [ -n "$five" ] && five="$five $RESETS$(at %H:%M "$five_reset")" ;;
 esac
 
-usage=""
-for part in "$ctx" "$five" "$week" "$(tzdate +%H:%M)"; do
-  [ -z "$part" ] && continue
-  usage="${usage:+$usage $SEP }$part"
-done
-
 if [ -z "$cwd" ]; then
   cwd=$(pwd)
 fi
 
-# The same abbreviation that bash's \w performs: $HOME, and only a whole $HOME, becomes ~.
-case $cwd in
-  "$HOME") dir='~' ;;
-  "$HOME"/*) dir="~${cwd#"$HOME"}" ;;
-  *) dir=$cwd ;;
-esac
+# The first group says where the session works. Its parts stand side by side, like a prompt.
+where=""
+beside() {
+  where="${where:+$where }$1"
+}
 
-# The same chroot indicator that Debian's ~/.bashrc computes.
-chroot_part=""
-if [ -r /etc/debian_chroot ]; then
-  chroot_part="($(cat /etc/debian_chroot))"
+if on dir; then
+  # The same abbreviation that bash's \w performs: $HOME, and only a whole $HOME, becomes ~.
+  case $cwd in
+    "$HOME") dir='~' ;;
+    "$HOME"/*) dir="~${cwd#"$HOME"}" ;;
+    *) dir=$cwd ;;
+  esac
+  # The same chroot indicator that Debian's ~/.bashrc computes.
+  chroot_part=""
+  if [ -r /etc/debian_chroot ]; then
+    chroot_part="($(cat /etc/debian_chroot))"
+  fi
+  beside "$(printf '%s\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m' \
+    "$chroot_part" "$(whoami)" "$(hostname -s)" "$dir")"
 fi
 
-prompt=$(printf '%s\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m' \
-  "$chroot_part" "$(whoami)" "$(hostname -s)" "$dir")
-
-# The branch, or the short commit when HEAD is detached. Nothing outside a repository.
-# --no-optional-locks: the line runs on every refresh and must never take the index lock.
-branch=$(git --no-optional-locks -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null \
-  || git --no-optional-locks -C "$cwd" rev-parse --short HEAD 2>/dev/null)
-if [ -n "$branch" ]; then
-  prompt=$(printf '%s \033[01;33m(%s)\033[00m' "$prompt" "$branch")
+if on branch; then
+  # The branch, or the short commit when HEAD is detached. Nothing outside a repository.
+  # --no-optional-locks: the line runs on every refresh and must never take the index lock.
+  branch=$(git --no-optional-locks -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null \
+    || git --no-optional-locks -C "$cwd" rev-parse --short HEAD 2>/dev/null)
+  if [ -n "$branch" ]; then
+    beside "$(printf '\033[01;33m(%s)\033[00m' "$branch")"
+  fi
 fi
 
-# The account of the session. The input does not carry it, so it is read from Claude Code's
-# global configuration file: ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json when the session
-# runs under another configuration directory. Left out when nobody logged in with an account.
-if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-  account_file=$CLAUDE_CONFIG_DIR/.claude.json
-else
-  account_file=$HOME/.claude.json
-fi
-email=$(jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
-if [ -n "$email" ]; then
-  prompt=$(printf '%s %s \033[36m%s\033[00m' "$prompt" "$SEP" "$email")
+if on worktree; then
+  # A linked worktree: its git dir is not the repository's common git dir. The name is the
+  # worktree's own directory, the one `git worktree list` prints. The main checkout prints nothing.
+  gitdirs=$(git --no-optional-locks -C "$cwd" rev-parse --path-format=absolute \
+    --git-dir --git-common-dir --show-toplevel 2>/dev/null) || gitdirs=""
+  {
+    IFS= read -r git_dir
+    IFS= read -r common_dir
+    IFS= read -r toplevel
+  } <<EOF
+$gitdirs
+EOF
+  if [ -n "$toplevel" ] && [ "$git_dir" != "$common_dir" ]; then
+    beside "$(printf '\033[01;35m[wt %s]\033[00m' "${toplevel##*/}")"
+  fi
 fi
 
-if [ -n "$usage" ]; then
-  printf '%s %s %s' "$prompt" "$SEP" "$usage"
-else
-  printf '%s' "$prompt"
+email=""
+if on email; then
+  # The account of the session. The input does not carry it, so it is read from Claude Code's
+  # global configuration file: ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json when the
+  # session runs under another configuration directory. Left out when nobody logged in.
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    account_file=$CLAUDE_CONFIG_DIR/.claude.json
+  else
+    account_file=$HOME/.claude.json
+  fi
+  email=$(jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
+  [ -n "$email" ] && email=$(printf '\033[36m%s\033[00m' "$email")
 fi
+
+on ctx || ctx=""
+on 5h || five=""
+on wk || week=""
+clock=""
+on clock && clock=$(tzdate +%H:%M)
+
+line=""
+for part in "$where" "$email" "$ctx" "$five" "$week" "$clock"; do
+  [ -z "$part" ] && continue
+  line="${line:+$line $SEP }$part"
+done
+printf '%s' "$line"
