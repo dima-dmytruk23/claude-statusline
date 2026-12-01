@@ -95,7 +95,7 @@ same "the branch only" "$(STATUSLINE_SHOW=branch line "$wt" "$full")" "(feature/
 same "no worktree mark in the main checkout" "$(STATUSLINE_SHOW=worktree line "$repo" "$full")" ""
 same "the order of the catalog, not of the list" "$(STATUSLINE_SHOW=wk,ctx line "$wt" "$full")" "ctx 123k/1M (12%) │ wk 21%"
 same "an unknown segment shows nothing" "$(STATUSLINE_SHOW=bogus line "$wt" "$full")" ""
-same "the model and the effort" "$(STATUSLINE_SHOW=model,effort line "$wt" "$full")" "Opus 5.5 │ effort xhigh"
+same "the model and the effort" "$(STATUSLINE_SHOW=model,effort line "$wt" "$full")" "Opus 5.5 │ xhigh"
 same "the model id without a display name" "$(STATUSLINE_SHOW=model,effort line "$wt" '"model":{"id":"claude-opus-5-5"}')" "claude-opus-5-5"
 same "model and effort are off by default" "$(line "$HOME/plain" "$full" | grep -c 'Opus 5.5')" "0"
 

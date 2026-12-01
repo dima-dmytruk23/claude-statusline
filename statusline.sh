@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude-statusline: a status line for Claude Code.
 #
-#   user@host:~/p/app (branch* #714) [wt name] │ you@example.com │ Opus 5.5 │ effort xhigh │ ctx 12% ...
+#   user@host:~/p/app (branch* #714) [wt name] │ you@example.com │ Opus 5.5 │ xhigh │ ctx 12% ...
 #
 # Claude Code runs this command and sends the session data as JSON on stdin
 # (https://code.claude.com/docs/en/statusline). A segment is left out whenever its data is
@@ -26,7 +26,7 @@ pr       on  (main #714)
 worktree off [wt wt-x]
 email    on  you@example.com
 model    off Opus 5.5
-effort   off effort xhigh
+effort   off xhigh
 ctx      on  ctx 123k/1M (12%)
 5h       on  5h 40% ↻23:20
 wk       on  wk 21%
@@ -93,7 +93,7 @@ fields=$(printf '%s' "$input" | jq_lines -r '
   | ((.rate_limits.seven_day) // null) as $wk
   | (if $wk != null and $wk.used_percentage != null then "wk " + ($wk.used_percentage | pct) else null end) as $week
   | (.model.display_name // .model.id // "") as $model
-  | (.effort.level // null | if type == "string" and . != "" then "effort " + . else "" end) as $effort
+  | (.effort.level // null | if type == "string" and . != "" then . else "" end) as $effort
   | $cwd,
     $model,
     $effort,

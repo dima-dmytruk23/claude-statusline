@@ -19,7 +19,7 @@ user@host:~/p/app (feature/x #714) │ you@example.com │ ctx 123k/1M (12%) │
 | `worktree` | off | `[wt wt-x]` | The name of the git worktree. It shows only in a linked worktree, not in the main checkout. |
 | `email` | on | `you@example.com` | The account that the session uses. |
 | `model` | off | `Opus 5.5` | The model of the session. |
-| `effort` | off | `effort xhigh` | The effort level of the session. |
+| `effort` | off | `xhigh` | The effort level of the session. |
 | `ctx` | on | `ctx 123k/1M (12%)` | The tokens in the context window, the window size, and the percentage used. It is green below 50%, yellow below 80%, and red from 80%. |
 | `5h` | on | `5h 40% ↻23:20` | The use of the five-hour limit. After `↻`, the time of the next reset. |
 | `wk` | on | `wk 21%` | The use of the seven-day limit. |
@@ -35,7 +35,7 @@ breaks only between segments, and it keeps five columns free at the right edge:
 
 ```text
 user@host:~/p/app (feature/x #714)
-you@example.com │ Opus 5.5 │ effort xhigh
+you@example.com │ Opus 5.5 │ xhigh
 ctx 123k/1M (12%) │ 5h 40% ↻23:20 │ wk 21% │ 20:50
 ```
 
